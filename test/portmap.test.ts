@@ -69,3 +69,49 @@ describe('portmap .env masking & topology inference', () => {
     expect(exported).not.toContain('sk-proj-998811223344aabbccdd');
   });
 });
+
+describe('portmap parser edge cases', () => {
+  it('strips inline comments from unquoted .env values so ports are still detected', () => {
+    const entries = parseEnvContent(
+      ['PORT=3000 # web server', 'API_URL="http://localhost:8080/#/hash" # quoted value keeps its #', 'COLOR=#fff'].join('\n'),
+      '.env',
+      'web',
+    );
+    const port = entries.find((e) => e.key === 'PORT')!;
+    expect(port.maskedValue).toBe('3000');
+    expect(port.referencedPorts).toEqual([3000]);
+    expect(entries.find((e) => e.key === 'API_URL')!.maskedValue).toBe('http://localhost:8080/#/hash');
+    expect(entries.find((e) => e.key === 'COLOR')!.maskedValue).toBe('#fff');
+  });
+
+  it('masks *_KEY variables such as OPENAI_KEY and ENCRYPTION_KEY', () => {
+    expect(maskSecretValue('OPENAI_KEY', 'sk-proj-abcdefghijklmnop').isSecret).toBe(true);
+    expect(maskSecretValue('ENCRYPTION_KEY', 'b64:Zm9vYmFyYmF6cXV4').masked).not.toContain('Zm9vYmFy');
+    expect(maskSecretValue('KEYBOARD_LAYOUT', 'us').isSecret).toBe(false);
+  });
+
+  it('reads long-form depends_on maps and long-syntax published ports in docker-compose', () => {
+    const services = parseDockerCompose(
+      [
+        'services:',
+        '  api:',
+        '    ports:',
+        '      - target: 8080',
+        '        published: "18080"',
+        '        protocol: tcp',
+        '      - "9229:9229"',
+        '    depends_on:',
+        '      db:',
+        '        condition: service_healthy',
+        '      cache:',
+        '        condition: service_started',
+        '  db:',
+        '    image: postgres:16',
+      ].join('\n'),
+      'docker-compose.yml',
+    );
+    const api = services.find((s) => s.name === 'api')!;
+    expect(api.ports).toEqual([18080, 9229]);
+    expect(api.dependsOn).toEqual(['db', 'cache']);
+  });
+});
