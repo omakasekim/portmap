@@ -11,6 +11,7 @@ import {
   type DockerContainerInfo,
   type ListeningSocket,
 } from '../core/scanner.ts';
+import { checkLocalApiRequest } from './requestGuard.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -222,6 +223,22 @@ export async function startCli(argv: string[]) {
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    if (url.pathname.startsWith('/api/')) {
+      const guard = checkLocalApiRequest(
+        {
+          method: req.method ?? 'GET',
+          host: req.headers.host,
+          origin: req.headers.origin,
+          contentType: req.headers['content-type'],
+        },
+        port,
+      );
+      if (!guard.ok) {
+        res.writeHead(guard.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: guard.reason }));
+        return;
+      }
+    }
     if (url.pathname === '/api/snapshot') {
       const wantDemo = url.searchParams.get('demo') === '1' ? true : url.searchParams.get('demo') === '0' ? false : modeDemo;
       const snap = await scanLive(scanDir, wantDemo);

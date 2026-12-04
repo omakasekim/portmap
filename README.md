@@ -19,6 +19,7 @@ npx portmap .                      # Scan live listening ports, Docker container
 - **Cross-Platform Process & Docker Scanner:** Safely queries `lsof` / `ss`, `ps` CPU/RAM metrics, and optional `docker ps` containers with graceful fallbacks.
 - **Secret-Safe `.env` & Compose Inference:** Automatically masks API keys, passwords, and DSN credentials while detecting `localhost:<PORT>` / `127.0.0.1:<PORT>` references, dead target ports (red), and port collisions (amber).
 - **Live SSE Topology Map:** Draggable service nodes, directional dependency edges, Copy Local URL, Masked Env Inspector, and two-step confirmed process termination.
+- **Loopback-only API:** the CLI server binds to `127.0.0.1` and its `/api/*` endpoints reject requests whose `Host` is not a loopback name on the portmap port (DNS rebinding), cross-origin requests, and non-JSON POSTs (CSRF), so other websites cannot read the snapshot or terminate processes.
 
 ## Verify
 
