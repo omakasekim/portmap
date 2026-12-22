@@ -1,7 +1,10 @@
 import type { EnvVarEntry } from './types.ts';
 
 const SECRET_KEY_RE = /(secret|token|password|passwd|pwd|api_?key|private|auth|credential|jwt|signing|master_key|(?:^|_)keys?$)/i;
-const URL_WITH_CREDS_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@(.+)$/i;
+// scheme://[user]:password@host... The user may be empty (redis://:pw@host) and an
+// unencoded password may contain '@', so the userinfo runs to the last '@' of the
+// authority (the authority itself ends at the first '/').
+const URL_WITH_CREDS_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^:@/\s]*):([^/\s]*)@([^@/\s]+(?:\/.*)?)$/i;
 const LOCAL_PORT_RE = /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|postgres|redis|host\.docker\.internal):(\d{2,5})/gi;
 
 export function maskSecretValue(key: string, value: string): { masked: string; isSecret: boolean } {
@@ -147,8 +150,11 @@ export function parseDockerCompose(content: string, sourceFile: string): Compose
         cur.dependsOn.push(trimmed.slice(0, -1).trim().replace(/['"]/g, ''));
       }
     } else if (section === 'environment') {
-      const clean = trimmed.startsWith('-') ? trimmed.slice(1).trim() : trimmed;
-      const sep = clean.includes('=') ? '=' : ':';
+      // List syntax is "- KEY=value"; mapping syntax is "KEY: value". Pick the
+      // separator from the syntax, not from the value (URLs contain both).
+      const isList = trimmed.startsWith('-');
+      const clean = isList ? trimmed.slice(1).trim() : trimmed;
+      const sep = isList ? (clean.includes('=') ? '=' : ':') : ':';
       const idx = clean.indexOf(sep);
       if (idx > 0) {
         const key = clean.slice(0, idx).trim();

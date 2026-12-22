@@ -1,16 +1,16 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   buildDemoTopology,
   buildTopologySnapshot,
-  type DiscoveredFile,
   type DockerContainerInfo,
   type ListeningSocket,
 } from '../core/scanner.ts';
+import { parsePortArg, scanLocalEnvFiles } from './localFiles.ts';
 import { checkLocalApiRequest } from './requestGuard.ts';
 
 const execFileAsync = promisify(execFile);
@@ -32,8 +32,15 @@ function parseArgs(argv: string[]) {
     const a = argv[i];
     if (a === '--demo') demo = true;
     else if (a === '--no-open') noOpen = true;
-    else if (a === '--port' && argv[i + 1]) port = Number(argv[++i]) || 4322;
-    else if (a.startsWith('--port=')) port = Number(a.slice(7)) || 4322;
+    else if (a === '--port' || a.startsWith('--port=')) {
+      const raw = a === '--port' ? argv[++i] ?? '' : a.slice(7);
+      const parsed = parsePortArg(raw);
+      if (parsed === null) {
+        console.error(`portmap: --port must be an integer from 1 to 65535 (got "${raw}")`);
+        process.exit(2);
+      }
+      port = parsed;
+    }
     else if (!a.startsWith('-')) scanDir = resolve(a);
   }
   return { scanDir, demo, port, noOpen };
@@ -143,58 +150,6 @@ async function queryDockerContainers(): Promise<DockerContainerInfo[]> {
   }
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'dist', '.next', '.turbo']);
-
-function scanLocalEnvFiles(baseDir: string, depth = 0): DiscoveredFile[] {
-  if (depth > 2 || !existsSync(baseDir)) return [];
-  const results: DiscoveredFile[] = [];
-  let entries: string[] = [];
-  try {
-    entries = readdirSync(baseDir);
-  } catch {
-    return [];
-  }
-  for (const name of entries) {
-    const full = join(baseDir, name);
-    let st;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
-    if (st.isDirectory()) {
-      if (!SKIP_DIRS.has(name) && !name.startsWith('.')) {
-        results.push(...scanLocalEnvFiles(full, depth + 1));
-      }
-      continue;
-    }
-    if (name === '.env' || name.startsWith('.env.')) {
-      try {
-        results.push({
-          relativePath: relative(baseDir, full) || name,
-          serviceHint: baseDir.split('/').pop() || 'root',
-          kind: 'env',
-          content: readFileSync(full, 'utf8'),
-        });
-      } catch {
-        /* ignore unreadable */
-      }
-    } else if (/^docker-compose(\..+)?\.ya?ml$/.test(name)) {
-      try {
-        results.push({
-          relativePath: relative(baseDir, full) || name,
-          serviceHint: baseDir.split('/').pop() || 'compose',
-          kind: 'compose',
-          content: readFileSync(full, 'utf8'),
-        });
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-  return results;
-}
-
 async function scanLive(scanDir: string, demo: boolean) {
   if (demo) return buildDemoTopology(scanDir);
   const [sockets, containers] = await Promise.all([queryListeningSockets(), queryDockerContainers()]);
@@ -294,7 +249,7 @@ export async function startCli(argv: string[]) {
 
     const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
     const target = resolve(clientDir, rel);
-    const filePath = target.startsWith(clientDir) && existsSync(target) && statSync(target).isFile()
+    const filePath = (target === clientDir || target.startsWith(clientDir + sep)) && existsSync(target) && statSync(target).isFile()
       ? target
       : join(clientDir, 'index.html');
     res.writeHead(200, { 'Content-Type': MIME[extname(filePath)] ?? 'application/octet-stream' });

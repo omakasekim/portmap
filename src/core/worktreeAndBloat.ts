@@ -102,12 +102,18 @@ export const DEMO_WORKTREES: WorktreeEntry[] = [
   },
 ];
 
+/** POSIX single-quoting: the result is always one literal shell word. */
+export function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 export function buildWorktreeCommands(wt: WorktreeEntry): { sync: string; remove: string; prune: string } {
+  const dir = shellQuote(wt.path);
   return {
-    sync: `git -C "${wt.path}" fetch origin && git -C "${wt.path}" rebase origin/main`,
+    sync: `git -C ${dir} fetch origin && git -C ${dir} rebase origin/main`,
     remove: wt.dirtyFiles.length > 0
-      ? `git worktree remove --force "${wt.path}"`
-      : `git worktree remove "${wt.path}"`,
+      ? `git worktree remove --force ${dir}`
+      : `git worktree remove ${dir}`,
     prune: 'git worktree prune --verbose',
   };
 }
@@ -121,6 +127,8 @@ export interface BloatEntry {
   instruction?: string;
   cached?: boolean;
   safeCleanupCmd: string;
+  /** safeCleanupCmd is advice to follow by hand, not a shell command. */
+  manual?: boolean;
   hint: string;
 }
 
@@ -134,6 +142,7 @@ export const DEMO_BLOAT_ITEMS: BloatEntry[] = [
     instruction: 'RUN npm install && npm run build',
     cached: false,
     safeCleanupCmd: 'Use multi-stage Dockerfile + npm ci --omit=dev in runtime stage',
+    manual: true,
     hint: 'Copy only dist/ + production node_modules into final slim image.',
   },
   {
@@ -174,6 +183,7 @@ export const DEMO_BLOAT_ITEMS: BloatEntry[] = [
     instruction: 'RUN apt-get update && apt-get install -y build-essential',
     cached: true,
     safeCleanupCmd: 'Append && rm -rf /var/lib/apt/lists/* and move compilers to builder stage',
+    manual: true,
     hint: 'C/C++ toolchains should never ship in the final production container.',
   },
   {
@@ -198,9 +208,10 @@ export function summarizeBloat(items: BloatEntry[]) {
 }
 
 export function buildNewWorktreeCmd(branch: string, dirPath: string): string {
-  const safeBranch = branch.trim().replace(/[^a-zA-Z0-9/_-]/g, '-') || 'feat/new-branch';
+  // A leading '-' would make git read the branch as an option.
+  const safeBranch = branch.trim().replace(/[^a-zA-Z0-9/_-]/g, '-').replace(/^-+/, '') || 'feat/new-branch';
   const safeDir = dirPath.trim() || `../wt-${safeBranch.split('/').pop()}`;
-  return `git worktree add -b ${safeBranch} "${safeDir}" main`;
+  return `git worktree add -b ${safeBranch} ${shellQuote(safeDir)} main`;
 }
 
 export function buildBatchCleanupScript(items: BloatEntry[]): string {
@@ -210,7 +221,11 @@ export function buildBatchCleanupScript(items: BloatEntry[]): string {
     'set -euo pipefail',
     `# portmap safe cleanup plan — est. ${(items.reduce((a, b) => a + b.reclaimableMb, 0) / 1024).toFixed(2)} GB reclaimable`,
     '',
-    ...items.flatMap((it) => [`# ${it.name} (~${it.reclaimableMb} MB)`, it.safeCleanupCmd, '']),
+    ...items.flatMap((it) => [
+      `# ${it.name} (~${it.reclaimableMb} MB)`,
+      it.manual ? `# MANUAL: ${it.safeCleanupCmd}` : it.safeCleanupCmd,
+      '',
+    ]),
   ];
   return lines.join('\n');
 }
