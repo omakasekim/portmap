@@ -4,47 +4,30 @@ export interface WorktreeEntry {
   branch: string;
   headSha: string;
   isMain: boolean;
-  ahead: number;
-  behind: number;
-  dirtyFiles: string[];
+  /** The following are undefined when they are not known; `git worktree list` does not contain them. */
+  ahead?: number;
+  behind?: number;
+  dirtyFiles?: string[];
   linkedPort?: number;
-  lastActiveHours: number;
-  status: 'active' | 'dirty' | 'stale' | 'detached';
+  lastActiveHours?: number;
+  locked?: boolean;
+  status: 'active' | 'clean' | 'dirty' | 'stale' | 'detached' | 'bare';
 }
 
 export function parseGitWorktreePorcelain(raw: string): WorktreeEntry[] {
-  const blocks = raw
-    .replace(/\r\n/g, '\n')
-    .trim()
-    .split(/\n{2,}/)
-    .filter(Boolean);
-
+  const blocks = raw.replace(/\r\n/g, '\n').split(/\n{2,}/).map((b) => b.replace(/^\n+/, '')).filter((b) => b.startsWith('worktree '));
   return blocks.map((block, idx) => {
-    const lines = block.split('\n');
-    let wtPath = `./wt-${idx}`;
-    let headSha = '0000000';
-    let branch = 'detached';
-    let detached = false;
-
-    for (const line of lines) {
-      if (line.startsWith('worktree ')) wtPath = line.slice(9).trim();
-      else if (line.startsWith('HEAD ')) headSha = line.slice(5, 12).trim();
-      else if (line.startsWith('branch ')) branch = line.slice(7).replace(/^refs\/heads\//, '').trim();
-      else if (line.trim() === 'detached') detached = true;
+    const entry: WorktreeEntry = { id: `wt_${idx}`, path: '', branch: '(unknown)', headSha: '', isMain: idx === 0, status: 'active' };
+    for (const line of block.split('\n')) {
+      if (line.startsWith('worktree ')) entry.path = line.slice(9);
+      else if (line.startsWith('HEAD ')) entry.headSha = line.slice(5, 12);
+      else if (line.startsWith('branch ')) entry.branch = line.slice(7).replace(/^refs\/heads\//, '');
+      else if (line === 'detached') Object.assign(entry, { branch: '(detached HEAD)', status: 'detached' });
+      else if (line === 'bare') Object.assign(entry, { branch: '(bare repository)', status: 'bare' });
+      else if (/^locked( |$)/.test(line)) entry.locked = true;
+      else if (/^prunable( |$)/.test(line)) entry.status = 'stale';
     }
-
-    return {
-      id: `wt_${idx}`,
-      path: wtPath,
-      branch: detached ? '(detached HEAD)' : branch,
-      headSha,
-      isMain: idx === 0,
-      ahead: 0,
-      behind: 0,
-      dirtyFiles: [],
-      lastActiveHours: idx * 3,
-      status: detached ? 'detached' : 'active',
-    };
+    return entry;
   });
 }
 
@@ -107,14 +90,23 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-export function buildWorktreeCommands(wt: WorktreeEntry): { sync: string; remove: string; prune: string } {
-  const dir = shellQuote(wt.path);
+/** Quotes a path that git would otherwise read as an option. */
+const pathArg = (p: string) => shellQuote(p.startsWith('-') ? `./${p}` : p);
+
+/**
+ * `remove` carries --force only when uncommitted files are known to exist, because
+ * git refuses otherwise. It then deletes them: the caller must say so. Without
+ * that knowledge plain `git worktree remove` is safe, as git checks for itself.
+ */
+export function buildWorktreeCommands(wt: WorktreeEntry, base = 'main'): { sync: string; remove: string; prune: string; discards: number } {
+  const dir = pathArg(wt.path);
+  const target = /^[\w./-]+$/.test(base) && !base.startsWith('-') ? base : 'HEAD';
+  const discards = wt.dirtyFiles?.length ?? 0;
   return {
-    sync: `git -C ${dir} fetch origin && git -C ${dir} rebase origin/main`,
-    remove: wt.dirtyFiles.length > 0
-      ? `git worktree remove --force ${dir}`
-      : `git worktree remove ${dir}`,
+    sync: `git -C ${dir} fetch origin && git -C ${dir} rebase origin/${target}`,
+    remove: `git worktree remove ${discards > 0 ? '--force ' : ''}${dir}`,
     prune: 'git worktree prune --verbose',
+    discards,
   };
 }
 
@@ -151,7 +143,7 @@ export const DEMO_BLOAT_ITEMS: BloatEntry[] = [
     kind: 'build-cache',
     sizeMb: 3420,
     reclaimableMb: 2890,
-    safeCleanupCmd: 'cargo clean --doc && find . -name target -type d -maxdepth 3',
+    safeCleanupCmd: 'cargo clean --profile dev',
     hint: 'Incremental debug symbols accumulate across feature branches.',
   },
   {
@@ -162,7 +154,7 @@ export const DEMO_BLOAT_ITEMS: BloatEntry[] = [
     reclaimableMb: 1940,
     instruction: 'BUILDKIT_CACHE_MOUNT',
     cached: true,
-    safeCleanupCmd: 'docker builder prune --filter "until=168h" && docker image prune -f',
+    safeCleanupCmd: 'docker builder prune -f --filter "until=168h" && docker image prune -f',
     hint: 'Prune build layers older than 7 days while keeping recent base layers warm.',
   },
   {
@@ -207,11 +199,20 @@ export function summarizeBloat(items: BloatEntry[]) {
   };
 }
 
-export function buildNewWorktreeCmd(branch: string, dirPath: string): string {
-  // A leading '-' would make git read the branch as an option.
-  const safeBranch = branch.trim().replace(/[^a-zA-Z0-9/_-]/g, '-').replace(/^-+/, '') || 'feat/new-branch';
+export function buildNewWorktreeCmd(branch: string, dirPath: string, base = 'main'): string {
+  // git check-ref-format: no part may start with '.' or end with '.lock', no '..', no trailing '.'.
+  const safeBranch =
+    branch
+      .trim()
+      .replace(/[^a-zA-Z0-9/_.-]/g, '-')
+      .replace(/\.{2,}/g, '-')
+      .split('/')
+      .map((part) => part.replace(/^[.-]+/, '').replace(/(?:\.lock|\.)+$/, ''))
+      .filter(Boolean)
+      .join('/') || 'feat/new-branch';
   const safeDir = dirPath.trim() || `../wt-${safeBranch.split('/').pop()}`;
-  return `git worktree add -b ${safeBranch} ${shellQuote(safeDir)} main`;
+  const from = /^[\w./-]+$/.test(base) && !base.startsWith('-') ? base : 'HEAD';
+  return `git worktree add -b ${safeBranch} ${pathArg(safeDir)} ${from}`;
 }
 
 export function buildBatchCleanupScript(items: BloatEntry[]): string {
@@ -219,10 +220,10 @@ export function buildBatchCleanupScript(items: BloatEntry[]): string {
   const lines = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
-    `# portmap safe cleanup plan — est. ${(items.reduce((a, b) => a + b.reclaimableMb, 0) / 1024).toFixed(2)} GB reclaimable`,
+    `# portmap cleanup plan — est. ${(items.reduce((a, b) => a + b.reclaimableMb, 0) / 1024).toFixed(2)} GB reclaimable`,
     '',
     ...items.flatMap((it) => [
-      `# ${it.name} (~${it.reclaimableMb} MB)`,
+      `# ${it.name.replace(/[\r\n]+/g, ' ')} (~${it.reclaimableMb} MB)`,
       it.manual ? `# MANUAL: ${it.safeCleanupCmd}` : it.safeCleanupCmd,
       '',
     ]),

@@ -36,17 +36,19 @@ describe('URL credential masking', () => {
 
 describe('compose environment mapping syntax', () => {
   it('splits "KEY: value" on the colon even when the value contains =', () => {
-    const [svc] = parseDockerCompose(
+    const envVars = parseDockerCompose(
       `services:
   api:
     environment:
       DATABASE_URL: postgres://localhost:5432/app?sslmode=require
+  list:
+    environment:
       - LIST_STYLE=http://localhost:9000/a:b`,
       'docker-compose.yml',
-    );
-    expect(svc.envVars.map((e) => e.key)).toEqual(['DATABASE_URL', 'LIST_STYLE']);
-    expect(svc.envVars[0].referencedPorts).toEqual([5432]);
-    expect(svc.envVars[1].maskedValue).toBe('http://localhost:9000/a:b');
+    ).flatMap((s) => s.envVars);
+    expect(envVars.map((e) => e.key)).toEqual(['DATABASE_URL', 'LIST_STYLE']);
+    expect(envVars[0].referencedPorts).toEqual([5432]);
+    expect(envVars[1].maskedValue).toBe('http://localhost:9000/a:b');
   });
 });
 

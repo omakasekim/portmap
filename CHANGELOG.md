@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- A request for `//`, which any website could trigger, crashed the CLI. It now answers 400, and no failing request ends the process.
+- Secrets shown in clear text are now masked: private keys that span lines (their last line was even listed as a variable name), tokens in `https://token@host`, database passwords that contain `/`, `?` or `#`, `?api_key=` and `Password=` parameters, `*_PASS` variables, webhook addresses and known token formats. A 7-character secret used to show 5 of its characters.
+- A numeric password after a user called `postgres` or `redis` was reported as a port number.
+- Stopping a process now needs its port and works only while that PID listens on it. Before, any PID could be sent. Docker's own process is refused.
+
+### Fixed
+- A live scan that found nothing showed the sample stack as if it were yours. The worktree and disk views always showed sample data. Both now show this machine, or say that they show a sample.
+- Pasted `git worktree list` output was shown with invented facts ("clean tree", "last active 3h ago", 0 ahead). They are now "unknown".
+- "Auto-Resolve" and "Boot Listener" claimed to repair a live machine without doing anything. They are now called simulations and exist only for sample data.
+- Ports owned by another user were called dead. The port is now tried first.
+- Workers that share a socket were reported as a collision.
+- Compose files with other indentation, inline lists, comments, variables, ranges, or named `compose.yaml` were misread or ignored; `ports: ["5432"]` was taken for host port 5432; numbers such as `MAX_CONNECTIONS: 1000` were taken for ports.
+- A folder called `a` was linked to every process with an "a" in its name.
+- `ss` output lost addresses and processes; the CPU figure was lost in locales with a decimal comma.
+- A taken port, a missing browser opener, and a named pipe called `.env.*` crashed or blocked the CLI. Unknown options and folders were ignored.
+- SVG export was not valid XML when a name contained `<` or `&`.
+- Pasted text was replaced by the next live scan after 2.5 seconds.
+- The branch builder turned `release/1.2` into `release/1-2`; "Remove Worktree Safely" offered `--force`; the sample command for `target/debug` did not clean it.
+
+### Added
+- `--json`, `--help` and `--version`.
+- Live worktree and disk views, `depends_on` links, default ports of URL schemes.
+
+### Changed
+- New dependency `yaml` for compose files (page JS 195 kB to 300 kB, 95 kB compressed).
+
 ## 0.2.0 - 2026-12-22
 
 ### Fixed

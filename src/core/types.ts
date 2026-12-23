@@ -1,7 +1,6 @@
 export interface EnvVarEntry {
   key: string;
   maskedValue: string;
-  rawPreview?: string;
   isSecret: boolean;
   sourceFile: string;
   serviceHint: string;
@@ -52,4 +51,6 @@ export interface TopologySnapshot {
   envVars: EnvVarEntry[];
   conflicts: PortConflict[];
   deadTargets: number[];
+  /** What the scan could not see or read. */
+  warnings: string[];
 }

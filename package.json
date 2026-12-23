@@ -6,20 +6,32 @@
   "bin": {
     "portmap": "./bin/portmap.js"
   },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "build:client": "tsc --noEmit && vite build",
-    "build:cli": "esbuild src/cli/server.ts --bundle --platform=node --format=esm --outfile=dist/server.mjs",
+    "build:cli": "esbuild src/cli/server.ts --bundle --platform=node --format=esm --outfile=dist/server.mjs --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\"",
     "build": "npm run build:client && npm run build:cli",
     "preview": "vite preview",
     "test": "vitest run"
   },
-  "keywords": ["ports", "env", "docker", "localhost", "topology", "devtools", "cli"],
+  "keywords": [
+    "ports",
+    "env",
+    "docker",
+    "localhost",
+    "topology",
+    "devtools",
+    "cli"
+  ],
   "license": "MIT",
   "dependencies": {
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

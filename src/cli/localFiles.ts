@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import type { DiscoveredFile } from '../core/scanner.ts';
 
+const MAX_FILE_BYTES = 1024 * 1024;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'target', 'dist', '.next', '.turbo']);
 
 export function parsePortArg(raw: string): number | null {
@@ -11,7 +12,7 @@ export function parsePortArg(raw: string): number | null {
 }
 
 /**
- * Finds .env* and docker-compose*.yml files up to two directories below rootDir.
+ * Finds .env*, compose*.yaml and docker-compose*.yml files up to two directories below rootDir.
  * relativePath is relative to rootDir (e.g. "api/.env"), so files in different
  * service folders stay distinct; serviceHint is the containing folder's name.
  */
@@ -38,6 +39,8 @@ export function scanLocalEnvFiles(rootDir: string, baseDir = rootDir, depth = 0)
       }
       continue;
     }
+    // A named pipe would block the read for ever.
+    if (!st.isFile() || st.size > MAX_FILE_BYTES) continue;
     if (name === '.env' || name.startsWith('.env.')) {
       try {
         results.push({
@@ -49,7 +52,7 @@ export function scanLocalEnvFiles(rootDir: string, baseDir = rootDir, depth = 0)
       } catch {
         /* ignore unreadable */
       }
-    } else if (/^docker-compose(\..+)?\.ya?ml$/.test(name)) {
+    } else if (/^(?:docker-)?compose(\..+)?\.ya?ml$/.test(name)) {
       try {
         results.push({
           relativePath: relative(rootDir, full) || name,

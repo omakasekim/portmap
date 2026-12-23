@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ClipboardPaste,
@@ -22,7 +22,35 @@ import {
   type WorktreeEntry,
 } from '../core/worktreeAndBloat.ts';
 
-export function WorktreeDeck() {
+function useLocalData<T>(live: boolean, path: string): { data: T | null; state: 'sample' | 'loading' | 'ready' | 'failed' } {
+  const [result, setResult] = useState<{ data: T | null; state: 'sample' | 'loading' | 'ready' | 'failed' }>({ data: null, state: live ? 'loading' : 'sample' });
+  useEffect(() => {
+    if (!live) return;
+    let current = true;
+    setResult({ data: null, state: 'loading' });
+    fetch(path)
+      .then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        const data = (await r.json()) as T;
+        if (current) setResult({ data, state: 'ready' });
+      })
+      .catch(() => current && setResult({ data: null, state: 'failed' }));
+    return () => {
+      current = false;
+    };
+  }, [live, path]);
+  return result;
+}
+
+const NO_ITEMS: BloatEntry[] = [];
+
+const SampleTag = ({ children }: { children: string }) => (
+  <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">{children}</span>
+);
+
+const age = (h: number) => (h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`);
+
+export function WorktreeDeck({ live }: { live: boolean }) {
   const [worktrees, setWorktrees] = useState<WorktreeEntry[]>(DEMO_WORKTREES);
   const [selectedId, setSelectedId] = useState<string>(DEMO_WORKTREES[1].id);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
@@ -30,10 +58,21 @@ export function WorktreeDeck() {
   const [porcelain, setPorcelain] = useState('');
   const [newBranch, setNewBranch] = useState('feat/observability');
   const [newDir, setNewDir] = useState('../wt-observability');
-  const newWtCmd = useMemo(() => buildNewWorktreeCmd(newBranch, newDir), [newBranch, newDir]);
+  const [origin, setOrigin] = useState<'sample' | 'live' | 'pasted'>('sample');
+  const [pasteError, setPasteError] = useState(false);
+  const local = useLocalData<{ worktrees: WorktreeEntry[] | null }>(live, '/api/worktrees');
+  useEffect(() => {
+    const list = local.data?.worktrees;
+    if (!list?.length) return;
+    setWorktrees(list);
+    setSelectedId(list[0].id);
+    setOrigin('live');
+  }, [local.data]);
+  const base = worktrees[0] && !worktrees[0].branch.startsWith('(') ? worktrees[0].branch : 'main';
+  const newWtCmd = useMemo(() => buildNewWorktreeCmd(newBranch, newDir, base), [newBranch, newDir, base]);
 
   const selected = worktrees.find((w) => w.id === selectedId) ?? worktrees[0];
-  const cmds = selected ? buildWorktreeCommands(selected) : null;
+  const cmds = selected ? buildWorktreeCommands(selected, base) : null;
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -50,9 +89,10 @@ export function WorktreeDeck() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F172A] px-4 py-2 text-xs">
         <div className="flex items-center gap-3">
           <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
-          <span className="font-semibold text-slate-200">Git Worktree Mission Control</span>
+          <span className="font-semibold text-slate-200">Git worktrees</span>
+          {origin === 'sample' && <SampleTag>{local.state === 'loading' ? 'READING THE REPOSITORY' : live ? 'SAMPLE DATA: THE SCANNED FOLDER IS NOT A GIT REPOSITORY' : 'SAMPLE DATA'}</SampleTag>}
           <span className="font-mono text-slate-400">
-            {worktrees.length} worktrees · {worktrees.filter((w) => w.dirtyFiles.length > 0).length} dirty ·{' '}
+            {worktrees.length} worktrees · {worktrees.filter((w) => (w.dirtyFiles?.length ?? 0) > 0).length} dirty ·{' '}
             {worktrees.filter((w) => w.status === 'stale').length} stale
           </span>
         </div>
@@ -79,7 +119,8 @@ export function WorktreeDeck() {
             placeholder={'worktree /repo/main\nHEAD 9a4f12e\nbranch refs/heads/main\n\nworktree /repo/wt-feature\nHEAD 4c82bd1\nbranch refs/heads/feat/api'}
             className="h-24 w-full rounded-lg border border-slate-700 bg-[#090D16] p-2 font-mono text-xs text-slate-100"
           />
-          <div className="mt-2 flex justify-end">
+          <div className="mt-2 flex items-center justify-end gap-3">
+            {pasteError && <span role="alert" className="text-xs text-rose-300">No worktree found in this text.</span>}
             <button
               type="button"
               onClick={() => {
@@ -87,8 +128,10 @@ export function WorktreeDeck() {
                 if (parsed.length > 0) {
                   setWorktrees(parsed);
                   setSelectedId(parsed[0].id);
+                  setOrigin('pasted');
                   setPasteOpen(false);
                 }
+                setPasteError(parsed.length === 0);
               }}
               className="rounded bg-emerald-500 px-3 py-1 text-xs font-semibold text-slate-950"
             >
@@ -130,10 +173,10 @@ export function WorktreeDeck() {
                 <div className="truncate font-mono text-[11px] text-slate-400">{wt.path}</div>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5 font-mono text-[11px]">
                   <span className="text-sky-300">
-                    ↑{wt.ahead} ↓{wt.behind}
+                    {wt.ahead === undefined ? 'ahead/behind unknown' : `↑${wt.ahead} ↓${wt.behind}`}
                   </span>
-                  <span className={wt.dirtyFiles.length ? 'text-amber-300' : 'text-emerald-400'}>
-                    {wt.dirtyFiles.length ? `${wt.dirtyFiles.length} dirty file(s)` : 'clean tree'}
+                  <span className={wt.dirtyFiles === undefined ? 'text-slate-400' : wt.dirtyFiles.length ? 'text-amber-300' : 'text-emerald-400'}>
+                    {wt.dirtyFiles === undefined ? 'changes unknown' : wt.dirtyFiles.length ? `${wt.dirtyFiles.length} changed file(s)` : 'clean tree'}
                   </span>
                   {wt.linkedPort && (
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-emerald-300">:{wt.linkedPort}</span>
@@ -152,21 +195,24 @@ export function WorktreeDeck() {
                 <div className="font-mono text-xs text-emerald-400">{selected.path}</div>
                 <h2 className="mt-1 font-mono text-base font-bold text-slate-50">{selected.branch}</h2>
                 <p className="mt-1 text-xs text-slate-400">
-                  Last active {selected.lastActiveHours < 24 ? `${selected.lastActiveHours}h ago` : `${Math.round(selected.lastActiveHours / 24)}d ago`} ·{' '}
-                  {selected.ahead} commit(s) ahead, {selected.behind} behind main
+                  {selected.lastActiveHours === undefined ? 'Last commit: unknown' : `Last commit ${age(selected.lastActiveHours)}`} ·{' '}
+                  {selected.ahead === undefined ? `distance to ${base}: unknown` : `${selected.ahead} commit(s) ahead of ${base}, ${selected.behind} behind`}
+                  {selected.locked && ' · locked'}
                 </p>
               </div>
 
               <div className="space-y-2 rounded-xl border border-slate-800 bg-[#090D16] p-4">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                  Dirty Working Tree Files ({selected.dirtyFiles.length})
+                  Changed files{selected.dirtyFiles && ` (${selected.dirtyFiles.length})`}
                 </div>
-                {selected.dirtyFiles.length === 0 ? (
-                  <p className="text-xs text-emerald-400">Working tree is completely clean.</p>
+                {selected.dirtyFiles === undefined ? (
+                  <p className="text-xs text-slate-400">The pasted list does not say. Run `git status` in the worktree.</p>
+                ) : selected.dirtyFiles.length === 0 ? (
+                  <p className="text-xs text-emerald-400">No changed files.</p>
                 ) : (
                   selected.dirtyFiles.map((f) => (
                     <div key={f} className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 font-mono text-xs text-amber-200">
-                      M {f}
+                      {f}
                     </div>
                   ))
                 )}
@@ -178,10 +224,10 @@ export function WorktreeDeck() {
                 </div>
                 {(
                   [
-                    { key: 'sync', label: 'Fetch & Rebase onto main', cmd: cmds.sync },
-                    { key: 'remove', label: 'Remove Worktree Safely', cmd: cmds.remove },
-                    { key: 'prune', label: 'Prune Stale Worktree Refs', cmd: cmds.prune },
-                  ] as const
+                    { key: 'sync', label: `Fetch and rebase onto ${base}`, cmd: cmds.sync },
+                    ...(selected.isMain ? [] : [{ key: 'remove', label: cmds.discards > 0 ? `Remove the worktree and DELETE its ${cmds.discards} uncommitted file(s)` : 'Remove the worktree (git refuses if it has changes)', cmd: cmds.remove }]),
+                    { key: 'prune', label: 'Prune records of deleted worktrees', cmd: cmds.prune },
+                  ]
                 ).map((c) => (
                   <div key={c.key} className="rounded-lg border border-slate-800 bg-[#111827] p-2.5">
                     <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -237,25 +283,28 @@ export function WorktreeDeck() {
   );
 }
 
-export function LayerBloatRadar() {
+export function LayerBloatRadar({ live }: { live: boolean }) {
+  const local = useLocalData<{ items: BloatEntry[] | null }>(live, '/api/bloat');
+  const isLive = Boolean(local.data?.items);
+  const items = local.data?.items ?? (local.state === 'loading' ? NO_ITEMS : DEMO_BLOAT_ITEMS);
   const [kindFilter, setKindFilter] = useState<'all' | BloatEntry['kind']>('all');
-  const [selectedId, setSelectedId] = useState<string>(DEMO_BLOAT_ITEMS[0].id);
-  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set(['b2', 'b3']));
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const visible = useMemo(
-    () => (kindFilter === 'all' ? DEMO_BLOAT_ITEMS : DEMO_BLOAT_ITEMS.filter((i) => i.kind === kindFilter)),
-    [kindFilter],
+    () => (kindFilter === 'all' ? items : items.filter((i) => i.kind === kindFilter)),
+    [kindFilter, items],
   );
   const stats = useMemo(() => summarizeBloat(visible), [visible]);
-  const selectedForBatch = useMemo(() => DEMO_BLOAT_ITEMS.filter((i) => checkedIds.has(i.id)), [checkedIds]);
+  const selectedForBatch = useMemo(() => items.filter((i) => checkedIds.has(i.id)), [checkedIds, items]);
   const batchScript = useMemo(() => buildBatchCleanupScript(selectedForBatch), [selectedForBatch]);
   const batchReclaimGb = (selectedForBatch.reduce((a, b) => a + b.reclaimableMb, 0) / 1024).toFixed(2);
   const maxMb = Math.max(1, ...visible.map((v) => v.sizeMb));
   const selected = visible.find((v) => v.id === selectedId) ?? visible[0];
 
   const exportBloatReport = () => {
-    const blob = new Blob([JSON.stringify({ stats, items: visible }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ sampleData: !isLive, stats, items: visible }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'layer-bloat-report.json';
@@ -268,6 +317,7 @@ export function LayerBloatRadar() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#0F172A] px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           <HardDrive className="h-3.5 w-3.5 text-amber-400" />
+          {!isLive && <SampleTag>{local.state === 'loading' ? 'MEASURING FOLDERS' : 'SAMPLE DATA'}</SampleTag>}
           {(
             [
               { id: 'all', label: 'All Footprints' },
@@ -309,8 +359,11 @@ export function LayerBloatRadar() {
       <div className="grid flex-1 overflow-hidden lg:grid-cols-[1.25fr_0.95fr]">
         {/* Interactive Proportional Size Heatmap */}
         <section className="space-y-3 overflow-y-auto p-5">
+          {isLive && visible.length === 0 && (
+            <p className="text-sm text-slate-300">No rebuildable folder of 1 MB or more was found.</p>
+          )}
           {visible.map((item) => {
-            const pct = Math.max(8, Math.round((item.sizeMb / maxMb) * 100));
+            const pct = (item.sizeMb / maxMb) * 100;
             const reclaimPct = Math.round((item.reclaimableMb / Math.max(1, item.sizeMb)) * 100);
             const active = item.id === selected?.id;
             return (
@@ -383,7 +436,7 @@ export function LayerBloatRadar() {
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-300">
-                    <Trash2 className="h-3.5 w-3.5" /> Safe Cleanup / Optimization Action
+                    <Trash2 className="h-3.5 w-3.5" /> {selected.manual ? 'Advice' : 'Cleanup command'}
                   </span>
                   <button
                     type="button"
@@ -408,7 +461,7 @@ export function LayerBloatRadar() {
               <div className="rounded-xl border border-sky-500/30 bg-[#090D16] p-4 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold uppercase tracking-wider text-sky-300">
-                    Batch Cleanup Script ({selectedForBatch.length} selected · {batchReclaimGb} GB)
+                    Script for the ticked entries ({selectedForBatch.length} selected · {batchReclaimGb} GB)
                   </span>
                   <button
                     type="button"

@@ -26,6 +26,8 @@ import {
   buildDemoPreset,
   buildTopologySnapshot,
   exportSanitizedEnvExample,
+  namesService,
+  snapshotToSvg,
   suggestNextFreePort,
   type DemoPresetId,
 } from './core/scanner.ts';
@@ -33,6 +35,11 @@ import type { ServiceNode, TopologySnapshot } from './core/types.ts';
 import { LayerBloatRadar, WorktreeDeck } from './components/WorktreeAndBloatViews.tsx';
 
 type PortmapMode = 'ports' | 'worktrees' | 'bloat';
+/** What the map shows: this machine, a built-in sample, or pasted text checked against a sample. */
+type Source = 'live' | 'sample' | 'pasted';
+
+const isLocalServer = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+const EMPTY: TopologySnapshot = { scannedAt: '', scanDir: '', isDemo: false, nodes: [], edges: [], envVars: [], conflicts: [], deadTargets: [], warnings: [] };
 
 function MiniSparkline({ values, color }: { values: number[]; color: string }) {
   if (values.length < 2) return null;
@@ -62,13 +69,16 @@ JWT_SIGNING_SECRET=sk_live_demo_secret_token_9918`;
 export function App() {
   const [mode, setMode] = useState<PortmapMode>('ports');
   const [preset, setPreset] = useState<DemoPresetId>('chronos');
-  const [snapshot, setSnapshot] = useState<TopologySnapshot>(() => buildDemoPreset('chronos'));
+  const [snapshot, setSnapshot] = useState<TopologySnapshot>(() => (isLocalServer ? EMPTY : buildDemoPreset('chronos')));
   const [nodes, setNodes] = useState<ServiceNode[]>(snapshot.nodes);
   const [selectedId, setSelectedId] = useState<string | null>(snapshot.nodes[0]?.id ?? null);
   const [search, setSearch] = useState('');
   const [copiedPort, setCopiedPort] = useState<number | null>(null);
   const [revealedSecrets, setRevealedSecrets] = useState(true);
   const [confirmKillPid, setConfirmKillPid] = useState<number | null>(null);
+  const [source, setSource] = useState<Source>(isLocalServer ? 'live' : 'sample');
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
   const [liveConnected, setLiveConnected] = useState(false);
   const [simTicking, setSimTicking] = useState(true);
   const [cam, setCam] = useState({ x: 36, y: 36, zoom: 0.96 });
@@ -80,10 +90,6 @@ export function App() {
 
   const positionsRef = useRef(new Map<string, { x: number; y: number }>());
   const dragRef = useRef<{ type: 'canvas' | 'node'; id?: string; sx: number; sy: number; ox: number; oy: number } | null>(null);
-
-  const isLocalServer =
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
   const notify = (msg: string) => {
     setStatusBanner(msg);
@@ -101,34 +107,30 @@ export function App() {
     setCpuHistory((prev) => {
       const updated: Record<string, number[]> = { ...prev };
       for (const n of merged) {
-        const arr = updated[n.id] ?? [n.cpuPct, n.cpuPct * 0.92, n.cpuPct * 1.05, n.cpuPct];
+        const arr = updated[n.id] ?? [];
         updated[n.id] = [...arr.slice(-11), n.cpuPct];
       }
       return updated;
     });
   };
 
-  // Only open SSE stream when running via local CLI server (zero 404 errors on GitHub Pages)
+  // The local CLI serves this page together with a live scan; GitHub Pages has no such API.
   useEffect(() => {
     if (!isLocalServer) return;
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource('/api/events');
-      es.onopen = () => setLiveConnected(true);
-      es.onmessage = (ev) => {
-        const parsed = JSON.parse(ev.data) as TopologySnapshot;
-        ingestSnapshot(parsed);
-      };
-      es.onerror = () => {
-        setLiveConnected(false);
-      };
-    } catch {
-      setLiveConnected(false);
-    }
-    return () => {
-      es?.close();
+    let seen = false;
+    const es = new EventSource('/api/events');
+    es.onopen = () => setLiveConnected(true);
+    es.onmessage = (ev) => {
+      seen = true;
+      setLiveConnected(true);
+      if (sourceRef.current === 'live') ingestSnapshot(JSON.parse(ev.data) as TopologySnapshot);
     };
-  }, [isLocalServer]);
+    es.onerror = () => {
+      setLiveConnected(false);
+      if (!seen && es.readyState === EventSource.CLOSED) loadPreset('chronos'); // a plain file server
+    };
+    return () => es.close();
+  }, []);
 
   // Live animated CPU/RAM telemetry ticker in Sandbox/Demo mode
   useEffect(() => {
@@ -157,11 +159,12 @@ export function App() {
   }, [snapshot.isDemo, simTicking]);
 
   const loadPreset = (id: DemoPresetId) => {
+    setSource('sample');
     setPreset(id);
     const snap = buildDemoPreset(id);
     ingestSnapshot(snap, true);
     setSelectedId(snap.nodes[0]?.id ?? null);
-    notify(`Loaded preset stack: ${id}`);
+    notify(`Loaded sample stack: ${id}`);
   };
 
   // Interactive Sandbox: boot a simulated service on a dead .env target port
@@ -191,13 +194,14 @@ export function App() {
     setNodes(nextNodes);
     setSnapshot((prev) => ({ ...prev, nodes: nextNodes, edges: nextEdges, deadTargets: nextDead }));
     setSelectedId(`port:${port}`);
-    notify(`Booted simulated listener on :${port} — broken .env link healed!`);
+    notify(`Simulated a listener on :${port}. Nothing was started.`);
   };
 
   // Interactive Sandbox: resolve port collision by migrating secondary process to next free port
   const resolvePortCollision = (conflictPort: number) => {
     const used = nodes.map((n) => n.port).filter((p) => p > 0);
     const freePort = suggestNextFreePort(used, conflictPort + 1);
+    if (freePort === null) return;
     const conflict = snapshot.conflicts.find((c) => c.port === conflictPort);
     if (!conflict) return;
 
@@ -230,71 +234,73 @@ export function App() {
     setNodes(updatedNodes);
     setSnapshot((prev) => ({ ...prev, nodes: updatedNodes, conflicts: nextConflicts }));
     setSelectedId(migratedNode.id);
-    notify(`Resolved :${conflictPort} collision — moved ${migratedNode.name} to :${freePort}`);
+    notify(`Simulated: ${migratedNode.name} on :${freePort} instead. Nothing was changed.`);
   };
 
   // Interactive Sandbox: parse custom pasted .env or docker-compose.yml
   const analyzePastedConfig = () => {
     if (!editorText.trim()) return;
+    // Checked against the listeners now on the map: real ones in live mode, the sample's otherwise.
     const sockets = nodes
       .filter((n) => n.port > 0 && n.status !== 'dead')
-      .map((n) => ({
-        pid: n.pid ?? 42000,
-        port: n.port,
-        address: n.address,
-        command: n.name,
-        cpuPct: n.cpuPct || 1.4,
-        memMb: n.memMb || 92,
-      }));
+      .map((n) => ({ pid: n.pid ?? 0, port: n.port, address: n.address, command: n.command, cpuPct: n.cpuPct, memMb: n.memMb }));
+    const real = !snapshot.isDemo;
     const snap = buildTopologySnapshot({
       scanDir: './custom-workspace',
-      isDemo: true,
+      isDemo: !real,
       sockets,
       containers: [],
       files: [
         {
-          relativePath: editorMode === 'env' ? 'custom/.env' : 'docker-compose.yml',
+          relativePath: editorMode === 'env' ? '.env' : 'docker-compose.yml',
           serviceHint: 'custom-app',
           kind: editorMode,
           content: editorText,
         },
       ],
     });
+    setSource('pasted');
     ingestSnapshot(snap, true);
-    setSelectedId(snap.nodes[0]?.id ?? null);
+    setSelectedId(null);
     setEditorOpen(false);
-    notify(`Parsed custom ${editorMode === 'env' ? '.env' : 'docker-compose.yml'} (${snap.envVars.length} vars, ${snap.edges.length} links)`);
+    notify(`Parsed custom ${editorMode === 'env' ? '.env' : 'docker-compose.yml'} (${snap.envVars.length} variables, ${snap.edges.length} links), checked against ${real ? 'the listeners of this machine' : 'the sample listeners'}`);
   };
 
   const manualRefresh = async () => {
-    if (isLocalServer) {
+    if (isLocalServer && source !== 'sample') {
       try {
         const r = await fetch('/api/snapshot');
-        if (r.ok) {
-          ingestSnapshot((await r.json()) as TopologySnapshot);
-          return;
-        }
+        if (!r.ok) throw new Error(`status ${r.status}`);
+        ingestSnapshot((await r.json()) as TopologySnapshot, source === 'pasted');
+        setSource('live');
       } catch {
-        /* fallback */
+        notify('The portmap CLI does not answer. The map shows the last scan.');
       }
+      return;
     }
-    ingestSnapshot(buildDemoPreset(preset), true);
+    if (liveConnected) {
+      setSource('live');
+      setSnapshot(EMPTY);
+      setNodes([]);
+      return;
+    }
+    loadPreset(preset);
   };
 
-  const killProcess = async (pid: number) => {
-    if (isLocalServer && !snapshot.isDemo) {
+  const killProcess = async (pid: number, port: number) => {
+    setConfirmKillPid(null);
+    if (!snapshot.isDemo) {
       try {
         const r = await fetch('/api/kill', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pid, confirm: true }),
+          body: JSON.stringify({ pid, port, confirm: true }),
         });
-        if (r.ok) {
-          setConfirmKillPid(null);
-          await manualRefresh();
-        }
+        const reply = (await r.json()) as { error?: string };
+        notify(r.ok ? `Sent SIGTERM to PID ${pid}` : reply.error ?? 'The process could not be stopped');
+        if (r.ok) setTimeout(() => void manualRefresh(), 400);
       } catch {
-        setConfirmKillPid(null);
+        notify('The portmap CLI does not answer; nothing was stopped');
       }
       return;
     }
@@ -310,8 +316,7 @@ export function App() {
     const nextDead = Array.from(new Set([...snapshot.deadTargets, target.port])).sort((a, b) => a - b);
     setNodes(nextNodes);
     setSnapshot((prev) => ({ ...prev, nodes: nextNodes, edges: nextEdges, deadTargets: nextDead }));
-    setConfirmKillPid(null);
-    notify(`Stopped simulated process on :${target.port} — downstream links marked dead`);
+    notify(`Simulated a stop on :${target.port}. Links to it are marked dead.`);
   };
 
   const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
@@ -322,15 +327,15 @@ export function App() {
     return snapshot.envVars.filter((ev) => {
       if (selectedNode && selectedNode.kind !== 'dead-target') {
         const matchService =
-          ev.serviceHint.toLowerCase().includes(selectedNode.name.toLowerCase()) ||
-          selectedNode.name.toLowerCase().includes(ev.serviceHint.toLowerCase()) ||
+          namesService(ev.serviceHint, selectedNode.name) ||
+          snapshot.edges.some((e) => e.source === selectedNode.id && e.envKey === ev.key) ||
           ev.referencedPorts.includes(selectedNode.port);
         if (!matchService && !q) return false;
       }
       if (!q) return true;
       return ev.key.toLowerCase().includes(q) || ev.maskedValue.toLowerCase().includes(q) || ev.sourceFile.toLowerCase().includes(q);
     });
-  }, [snapshot.envVars, selectedNode, search]);
+  }, [snapshot, selectedNode, search]);
 
   const copyLocalUrl = async (port: number) => {
     try {
@@ -353,31 +358,11 @@ export function App() {
   };
 
   const exportTopologySvg = () => {
-    const maxX = Math.max(1040, ...nodes.map((n) => n.x + 290));
-    const maxY = Math.max(620, ...nodes.map((n) => n.y + 180));
-    const edgesSvg = snapshot.edges
-      .map((e) => {
-        const s = nodesById.get(e.source);
-        const t = nodesById.get(e.target);
-        if (!s || !t) return '';
-        const x1 = s.x + 130;
-        const y1 = s.y + 62;
-        const x2 = t.x + 130;
-        const y2 = t.y + 62;
-        return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${e.dead ? '#f43f5e' : '#10b981'}" stroke-width="2" />`;
-      })
-      .join('\n');
-    const nodesSvg = nodes
-      .map((n) => {
-        const stroke = n.status === 'dead' ? '#f43f5e' : n.status === 'conflict' ? '#f59e0b' : '#10b981';
-        return `<g transform="translate(${n.x},${n.y})"><rect width="260" height="110" rx="12" fill="#111827" stroke="${stroke}" stroke-width="2" /><text x="14" y="28" fill="#f8fafc" font-family="monospace" font-size="13" font-weight="700">:${n.port} ${n.name}</text><text x="14" y="54" fill="#94a3b8" font-family="monospace" font-size="11">${n.image || n.command}</text></g>`;
-      })
-      .join('\n');
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${maxX}" height="${maxY}"><rect width="100%" height="100%" fill="#0B0F17" />${edgesSvg}${nodesSvg}</svg>`;
+    const svg = snapshotToSvg(nodes, snapshot.edges);
     const blob = new Blob([svg], { type: 'image/svg+xml' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `portmap-${preset}.svg`;
+    a.download = `portmap-${source === 'sample' ? preset : source}.svg`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
@@ -396,15 +381,15 @@ export function App() {
                 <h1 className="text-sm font-bold tracking-tight text-slate-50">portmap</h1>
                 <span
                   className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                    liveConnected ? 'bg-emerald-500/15 text-emerald-300' : 'bg-sky-500/15 text-sky-300'
+                    liveConnected && source === 'live' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-sky-500/15 text-sky-300'
                   }`}
                 >
                   <span className={`h-1.5 w-1.5 rounded-full ${liveConnected || simTicking ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                  {liveConnected && !snapshot.isDemo ? 'LIVE SSE' : 'INTERACTIVE SANDBOX'}
+                  {source === 'live' && !snapshot.isDemo ? (liveConnected ? 'LIVE' : 'NOT CONNECTED') : source === 'pasted' ? 'PASTED FILE' : 'SAMPLE DATA'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                {nodes.filter((n) => n.kind !== 'dead-target').length} active services ·{' '}
+                {nodes.filter((n) => n.port > 0 && n.kind !== 'dead-target').length} listening ports ·{' '}
                 <span className={snapshot.conflicts.length ? 'text-amber-400' : 'text-slate-400'}>
                   {snapshot.conflicts.length} conflicts
                 </span>{' '}
@@ -451,7 +436,7 @@ export function App() {
                 type="button"
                 onClick={() => loadPreset(p.id)}
                 className={`rounded-md px-2 py-1 transition ${
-                  preset === p.id ? 'bg-emerald-500/20 font-semibold text-emerald-200' : 'text-slate-400 hover:text-slate-200'
+                  preset === p.id && source === 'sample' ? 'bg-emerald-500/20 font-semibold text-emerald-200' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 {p.label}
@@ -481,14 +466,16 @@ export function App() {
             <span>Paste .env / Compose</span>
           </button>
 
+          {snapshot.isDemo && (
           <button
             type="button"
             onClick={() => setSimTicking((v) => !v)}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0B0F17] px-2 py-1 text-xs text-slate-300 hover:border-emerald-500"
-            title="Toggle live telemetry simulation"
+            title="Pause or resume the simulated CPU and memory figures"
           >
             {simTicking ? <Pause className="h-3.5 w-3.5 text-emerald-400" /> : <Play className="h-3.5 w-3.5 text-slate-400" />}
           </button>
+          )}
 
           <button
             type="button"
@@ -515,15 +502,15 @@ export function App() {
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0B0F17] px-2 py-1 text-xs text-slate-200 hover:border-sky-500"
           >
             <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
-            <span>Reset</span>
+            <span>{isLocalServer && source === 'live' ? 'Scan now' : liveConnected ? 'Back to live' : 'Reset'}</span>
           </button>
         </div>
       </header>
 
       {mode === 'worktrees' ? (
-        <WorktreeDeck />
+        <WorktreeDeck live={liveConnected} />
       ) : mode === 'bloat' ? (
-        <LayerBloatRadar />
+        <LayerBloatRadar live={liveConnected} />
       ) : (
       <>
       {/* Paste .env or docker-compose.yml Workbench Drawer */}
@@ -559,7 +546,7 @@ export function App() {
             className="h-28 w-full rounded-lg border border-slate-700 bg-[#0B0F17] p-2.5 font-mono text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
           />
           <div className="mt-2 flex items-center justify-between">
-            <span className="text-[11px] text-slate-400">Secrets are automatically masked in-memory; nothing is transmitted to any server.</span>
+            <span className="text-[11px] text-slate-400">The text stays in this browser tab. Recognised secrets are masked on the map.</span>
             <button
               type="button"
               onClick={analyzePastedConfig}
@@ -572,7 +559,7 @@ export function App() {
       )}
 
       {/* Alert Banners with 1-Click Interactive Fixes */}
-      {(snapshot.conflicts.length > 0 || snapshot.deadTargets.length > 0 || statusBanner) && (
+      {(snapshot.conflicts.length > 0 || snapshot.deadTargets.length > 0 || snapshot.warnings.length > 0 || statusBanner) && (
         <div className="flex flex-wrap items-center gap-2.5 border-b border-slate-800 bg-[#0F172A] px-4 py-2 text-xs">
           {statusBanner && (
             <div className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-emerald-200">
@@ -580,32 +567,44 @@ export function App() {
               <span>{statusBanner}</span>
             </div>
           )}
+          {snapshot.warnings.map((w) => (
+            <div key={w} role="alert" className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5" />
+              <span>{w}</span>
+            </div>
+          ))}
           {snapshot.conflicts.map((c) => (
             <div key={c.port} className="inline-flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5" />
               <span>
                 Collision on <strong>:{c.port}</strong> ({c.commands.join(' & ')})
               </span>
+              {snapshot.isDemo ? (
               <button
                 type="button"
                 onClick={() => resolvePortCollision(c.port)}
                 className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/40"
               >
-                <Wrench className="h-3 w-3" /> Auto-Resolve
+                <Wrench className="h-3 w-3" /> Simulate a move
               </button>
+              ) : (
+                <span className="text-[11px] text-amber-100">next unused port: {suggestNextFreePort(nodes.map((n) => n.port), c.port + 1) ?? 'none'}</span>
+              )}
             </div>
           ))}
           {snapshot.deadTargets.map((port) => (
             <div key={port} className="inline-flex items-center gap-2 rounded-md border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-rose-300">
               <Skull className="h-3.5 w-3.5" />
               <span>Dead target <strong>:{port}</strong></span>
+              {snapshot.isDemo && (
               <button
                 type="button"
                 onClick={() => bootMissingService(port)}
                 className="inline-flex items-center gap-1 rounded bg-rose-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/40"
               >
-                <Plus className="h-3 w-3" /> Boot Listener
+                <Plus className="h-3 w-3" /> Simulate a listener
               </button>
+              )}
             </div>
           ))}
         </div>
@@ -679,13 +678,18 @@ export function App() {
                     </circle>
                     <rect x={mx - 68} y={my - 10} width="136" height="20" rx="5" fill="#0B0F17" stroke={edge.dead ? '#f43f5e' : '#1e293b'} />
                     <text x={mx} y={my + 4} textAnchor="middle" fill={edge.dead ? '#fda4af' : '#94a3b8'} fontFamily="monospace" fontSize="9.5">
-                      {edge.envKey.slice(0, 14)} → :{edge.targetPort}
+                      {edge.envKey.slice(0, 14)}{edge.targetPort ? ` → :${edge.targetPort}` : ''}
                     </text>
                   </g>
                 );
               })}
             </svg>
 
+            {nodes.length === 0 && (
+              <p className="absolute left-10 top-10 text-sm text-slate-300">
+                {snapshot.scannedAt ? 'No listening ports and no .env or compose references were found.' : 'Scanning this machine...'}
+              </p>
+            )}
             {nodes.map((n) => {
               const selected = selectedId === n.id;
               const border =
@@ -744,7 +748,7 @@ export function App() {
                         {copiedPort === n.port ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                         URL
                       </button>
-                    ) : n.status === 'dead' ? (
+                    ) : n.status === 'dead' && snapshot.isDemo ? (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -753,7 +757,7 @@ export function App() {
                         }}
                         className="inline-flex items-center gap-1 rounded bg-rose-500/25 px-1.5 py-0.5 font-mono text-[10px] text-rose-200 hover:bg-rose-500/40"
                       >
-                        <Plus className="h-3 w-3" /> Boot
+                        <Plus className="h-3 w-3" /> Simulate
                       </button>
                     ) : null}
                   </div>
@@ -783,7 +787,12 @@ export function App() {
                 </button>
               )}
             </div>
-            {selectedNode && selectedNode.pid && (
+            {selectedNode && selectedNode.kind === 'docker' && !snapshot.isDemo && (
+              <p className="mt-2.5 rounded-lg border border-slate-800 bg-[#0B0F17] px-3 py-2 font-mono text-xs text-slate-300">
+                To stop it: docker stop {selectedNode.name}
+              </p>
+            )}
+            {selectedNode && selectedNode.pid && source !== 'pasted' && (selectedNode.kind !== 'docker' || snapshot.isDemo) && (
               <div className="mt-2.5 flex items-center justify-between rounded-lg border border-slate-800 bg-[#0B0F17] px-3 py-2 text-xs">
                 <span className="font-mono text-slate-300">
                   PID {selectedNode.pid} · :{selectedNode.port}
@@ -792,7 +801,7 @@ export function App() {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => killProcess(selectedNode.pid!)}
+                      onClick={() => killProcess(selectedNode.pid!, selectedNode.port)}
                       className="rounded bg-rose-600 px-2 py-0.5 font-medium text-white hover:bg-rose-500"
                     >
                       Confirm Stop
@@ -811,7 +820,7 @@ export function App() {
                     onClick={() => setConfirmKillPid(selectedNode.pid)}
                     className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-rose-300 hover:bg-rose-500/20"
                   >
-                    Stop Process
+                    {snapshot.isDemo ? 'Simulate stop' : 'Stop process'}
                   </button>
                 )}
               </div>
@@ -826,7 +835,7 @@ export function App() {
               className="inline-flex items-center gap-1 text-slate-300 hover:text-slate-100"
             >
               {revealedSecrets ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              <span>{revealedSecrets ? 'Hide tags' : 'Show risk tags'}</span>
+              <span>{revealedSecrets ? 'Hide tags' : 'Show tags'}</span>
             </button>
           </div>
 
@@ -847,7 +856,7 @@ export function App() {
                   <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px]">
                     {ev.isSecret && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">MASKED SECRET</span>}
                     {ev.referencedPorts.map((p) => {
-                      const dead = snapshot.deadTargets.includes(p);
+                      const dead = !nodes.some((n) => n.port === p && n.kind !== 'dead-target');
                       return (
                         <span
                           key={p}
@@ -855,7 +864,7 @@ export function App() {
                             dead ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/15 text-emerald-300'
                           }`}
                         >
-                          :{p} {dead ? 'DEAD' : 'OK'}
+                          :{p} {!dead ? 'listening' : ev.key === 'PORT' ? 'not running' : 'DEAD'}
                         </span>
                       );
                     })}
