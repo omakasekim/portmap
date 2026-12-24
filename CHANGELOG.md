@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-24
 
 ### Security
 - A request for `//`, which any website could trigger, crashed the CLI. It now answers 400, and no failing request ends the process.
