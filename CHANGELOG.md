@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 - 2027-01-02
+
+### Security
+- A secret from `.env` was shown in clear when a compose file passed it on under a harmless name (`PGX: ${DB_PASSWORD}`). The page, `--json` and the `.env.example` export now show `${DB_PASSWORD}` instead.
+- More secrets are masked: names such as `DB_PW`, `PGPASS`, `AWS_CREDS` and `MNEMONIC`, Azure `AccountKey=` strings, and tokens of Hugging Face, SendGrid, Shopify, DigitalOcean, Linear, Square, Google OAuth, Slack apps and age.
+
+### Fixed
+- Worktrees: the remove command was labelled "git refuses if it has changes". Git does not refuse for ignored files: it deletes an `.env` that exists only in that worktree, and leaves commits of a detached worktree on no branch. The label now names both before you copy the command, and says when a worktree is locked.
+- Worktrees: new files were not seen when git is set up with `status.showUntrackedFiles=no`, so a worktree with unsaved work was called clean.
+- Disk use: files that Cargo links twice inside `target` were left out, so most of a Rust build folder was missing from the figure, or the folder from the list. Files that pnpm shares with its store still do not count.
+- Ports published for UDP (`8125:8125/udp`, `protocol: udp`) were taken for TCP and their references called dead.
+- `http://localhost:${API_PORT}` in a `.env` file was not recognised as a reference, and a default that holds another variable (`${A:-${B:-x}}`) was left as it stood.
+
 ## 0.3.0 - 2026-12-24
 
 ### Security
