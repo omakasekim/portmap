@@ -69,3 +69,13 @@ export function parsePs(text: string): Map<number, ProcessMetrics> {
   }
   return out;
 }
+
+/** The TCP host ports in the Ports column of `docker ps`: "0.0.0.0:8000-8002->8000-8002/tcp, 0.0.0.0:53->53/udp". */
+export function parseDockerPorts(text: string): number[] {
+  const ports = new Set<number>();
+  for (const m of text.matchAll(/:(\d{1,5})(?:-(\d{1,5}))?->[\d-]+(?:\/(\w+))?/g)) {
+    if (m[3] !== undefined && m[3] !== 'tcp') continue;
+    for (let p = Number(m[1]); p <= Math.min(65535, Number(m[2] ?? m[1])); p++) ports.add(p);
+  }
+  return [...ports];
+}

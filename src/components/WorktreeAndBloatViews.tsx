@@ -218,6 +218,20 @@ export function WorktreeDeck({ live }: { live: boolean }) {
                 )}
               </div>
 
+              {!selected.isMain && ((selected.ignoredFiles?.length ?? 0) > 0 || (selected.looseCommits ?? 0) > 0) && (
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-[#090D16] p-4">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-300">Lost without a warning on removal</div>
+                  {(selected.looseCommits ?? 0) > 0 && (
+                    <p className="text-xs text-amber-200">{selected.looseCommits} commit(s) are on no branch or tag. Give them a branch first: git switch -c &lt;name&gt;</p>
+                  )}
+                  {(selected.ignoredFiles ?? []).slice(0, 50).map((f) => (
+                    <div key={f} className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 font-mono text-xs text-amber-200">
+                      {f}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="space-y-2.5 rounded-xl border border-slate-800 bg-[#090D16] p-4">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
                   Copyable Sync &amp; Cleanup Commands
@@ -225,17 +239,17 @@ export function WorktreeDeck({ live }: { live: boolean }) {
                 {(
                   [
                     { key: 'sync', label: `Fetch and rebase onto ${base}`, cmd: cmds.sync },
-                    ...(selected.isMain ? [] : [{ key: 'remove', label: cmds.discards > 0 ? `Remove the worktree and DELETE its ${cmds.discards} uncommitted file(s)` : 'Remove the worktree (git refuses if it has changes)', cmd: cmds.remove }]),
+                    ...(selected.isMain ? [] : [{ key: 'remove', label: cmds.removeLabel, cmd: cmds.remove }]),
                     { key: 'prune', label: 'Prune records of deleted worktrees', cmd: cmds.prune },
                   ]
                 ).map((c) => (
                   <div key={c.key} className="rounded-lg border border-slate-800 bg-[#111827] p-2.5">
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <div className="flex items-start justify-between gap-2 text-[11px] text-slate-400">
                       <span>{c.label}</span>
                       <button
                         type="button"
                         onClick={() => copyText(c.key, c.cmd)}
-                        className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-slate-700"
+                        className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-slate-700"
                       >
                         {copiedCmd === c.key ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                         Copy

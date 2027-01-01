@@ -1,4 +1,4 @@
-import { parseEnvContent, parseDockerCompose, readEnvPairs, type ComposeService } from './envParser.ts';
+import { NO_VARS, parseEnvContent, parseDockerCompose, readEnvVars, type ComposeService, type EnvVars } from './envParser.ts';
 import type { EnvVarEntry, PortConflict, ServiceEdge, ServiceNode, TopologySnapshot } from './types.ts';
 
 export interface ListeningSocket {
@@ -71,12 +71,16 @@ export function buildTopologySnapshot(input: {
   const warnings = [...(input.warnings ?? [])];
   const folderOf = (p: string) => p.replace(/[^/\\]*$/, '');
 
+  /** The variables of the .env file next to this one. */
+  const neighbours = (f: DiscoveredFile): EnvVars => {
+    const sibling = input.files.find((x) => x !== f && x.kind === 'env' && x.relativePath === `${folderOf(f.relativePath)}.env`);
+    return sibling ? readEnvVars(sibling.content) : NO_VARS;
+  };
   for (const f of input.files) {
     if (f.kind === 'env') {
-      envVars.push(...parseEnvContent(f.content, f.relativePath, f.serviceHint));
+      envVars.push(...parseEnvContent(f.content, f.relativePath, f.serviceHint, neighbours(f)));
     } else {
-      const sibling = input.files.find((x) => x.kind === 'env' && x.relativePath === `${folderOf(f.relativePath)}.env`);
-      const parsed = parseDockerCompose(f.content, f.relativePath, new Map(sibling ? readEnvPairs(sibling.content) : []), (m) => warnings.push(m));
+      const parsed = parseDockerCompose(f.content, f.relativePath, neighbours(f), (m) => warnings.push(m));
       composeServices.push(...parsed);
       for (const s of parsed) envVars.push(...s.envVars);
     }
@@ -209,7 +213,11 @@ export function buildTopologySnapshot(input: {
 
   for (const ev of envVars) {
     if (ev.key === 'PORT') continue;
-    for (const port of ev.referencedPorts) connect(sourceNode(ev.serviceHint, ev.sourceFile), portNode(port), ev.key);
+    for (const port of ev.referencedPorts) {
+      // Nothing listens on TCP for a port that is published for UDP only: that is no dead target.
+      const udp = livePortMap.has(port) || composeServices.some((s) => s.ports.includes(port)) ? undefined : composeServices.find((s) => s.udpPorts.includes(port));
+      connect(sourceNode(ev.serviceHint, ev.sourceFile), udp ? sourceNode(udp.name, 'compose service, UDP port') : portNode(port), ev.key);
+    }
   }
   for (const svc of composeServices) {
     for (const dep of svc.dependsOn) {

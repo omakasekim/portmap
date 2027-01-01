@@ -10,7 +10,7 @@ import type { TopologySnapshot } from '../core/types.ts';
 import { parsePortArg, scanLocalEnvFiles } from './localFiles.ts';
 import { listWorktrees, measureBloat } from './localGitAndDisk.ts';
 import { checkLocalApiRequest } from './requestGuard.ts';
-import { parseLsof, parsePs, parseSs, type ProcessMetrics, type RawSocket } from './sockets.ts';
+import { parseDockerPorts, parseLsof, parsePs, parseSs, type ProcessMetrics, type RawSocket } from './sockets.ts';
 
 const execFileAsync = promisify(execFile);
 const C_LOCALE = { ...process.env, LC_ALL: 'C' };
@@ -119,11 +119,7 @@ async function queryDockerContainers(): Promise<DockerContainerInfo[]> {
     const { stdout } = await execFileAsync('docker', ['ps', '--format', '{{json .}}'], { timeout: 2500 });
     return stdout.split('\n').filter((l) => l.trim()).map((line) => {
       const obj = JSON.parse(line) as { ID?: string; Names?: string; Image?: string; Ports?: string };
-      const ports = new Set<number>();
-      for (const m of (obj.Ports ?? '').matchAll(/:(\d+)(?:-(\d+))?->/g)) {
-        for (let p = Number(m[1]); p <= Number(m[2] ?? m[1]); p++) ports.add(p);
-      }
-      return { id: obj.ID ?? 'container', name: obj.Names ?? 'container', image: obj.Image ?? 'unknown', ports: [...ports] };
+      return { id: obj.ID ?? 'container', name: obj.Names ?? 'container', image: obj.Image ?? 'unknown', ports: parseDockerPorts(obj.Ports ?? '') };
     });
   } catch {
     return [];

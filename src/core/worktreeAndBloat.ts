@@ -8,6 +8,10 @@ export interface WorktreeEntry {
   ahead?: number;
   behind?: number;
   dirtyFiles?: string[];
+  /** Ignored files and folders that no tool writes again, such as ".env": git deletes them without asking. */
+  ignoredFiles?: string[];
+  /** Commits of a detached HEAD that no branch, tag or remote branch holds. */
+  looseCommits?: number;
   linkedPort?: number;
   lastActiveHours?: number;
   locked?: boolean;
@@ -41,6 +45,7 @@ export const DEMO_WORKTREES: WorktreeEntry[] = [
     ahead: 0,
     behind: 0,
     dirtyFiles: [],
+    ignoredFiles: [],
     linkedPort: 3000,
     lastActiveHours: 0.2,
     status: 'active',
@@ -54,6 +59,7 @@ export const DEMO_WORKTREES: WorktreeEntry[] = [
     ahead: 4,
     behind: 1,
     dirtyFiles: ['src/auth/verifyToken.ts', 'tests/auth.spec.ts'],
+    ignoredFiles: ['.env.local'],
     linkedPort: 3001,
     lastActiveHours: 1.5,
     status: 'dirty',
@@ -67,6 +73,7 @@ export const DEMO_WORKTREES: WorktreeEntry[] = [
     ahead: 2,
     behind: 0,
     dirtyFiles: [],
+    ignoredFiles: [],
     linkedPort: 8081,
     lastActiveHours: 6,
     status: 'active',
@@ -80,6 +87,7 @@ export const DEMO_WORKTREES: WorktreeEntry[] = [
     ahead: 1,
     behind: 19,
     dirtyFiles: ['schema.graphql'],
+    ignoredFiles: [],
     lastActiveHours: 184,
     status: 'stale',
   },
@@ -93,18 +101,35 @@ export function shellQuote(value: string): string {
 /** Quotes a path that git would otherwise read as an option. */
 const pathArg = (p: string) => shellQuote(p.startsWith('-') ? `./${p}` : p);
 
+/** What `git worktree remove` takes with it. Git itself refuses for changed files only, and says nothing about the rest. */
+function removeLabel(wt: WorktreeEntry): string {
+  const some = (list: string[]) => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ', …' : ''}`;
+  const lost: string[] = [];
+  if (wt.dirtyFiles?.length) lost.push(`its ${wt.dirtyFiles.length} uncommitted file(s)`);
+  if (wt.ignoredFiles?.length) lost.push(`${wt.ignoredFiles.length} ignored item(s) that git does not warn about (${some(wt.ignoredFiles)})`);
+  if (wt.looseCommits) lost.push(`${wt.looseCommits} commit(s) that are on no branch`);
+  const locked = wt.locked ? ' It is locked: git refuses until you run git worktree unlock.' : '';
+  if (lost.length > 0) return `Remove the worktree and DELETE ${lost.join(' and ')}.${locked}`;
+  const known = wt.dirtyFiles !== undefined && wt.ignoredFiles !== undefined;
+  return `Remove the worktree (git refuses if it has changes${known ? '' : ', but deletes ignored files such as .env without asking'}).${locked}`;
+}
+
 /**
  * `remove` carries --force only when uncommitted files are known to exist, because
- * git refuses otherwise. It then deletes them: the caller must say so. Without
- * that knowledge plain `git worktree remove` is safe, as git checks for itself.
+ * git refuses otherwise. It then deletes them, and ignored files in any case:
+ * `removeLabel` says what is lost and belongs next to the command.
  */
-export function buildWorktreeCommands(wt: WorktreeEntry, base = 'main'): { sync: string; remove: string; prune: string; discards: number } {
+export function buildWorktreeCommands(
+  wt: WorktreeEntry,
+  base = 'main',
+): { sync: string; remove: string; removeLabel: string; prune: string; discards: number } {
   const dir = pathArg(wt.path);
   const target = /^[\w./-]+$/.test(base) && !base.startsWith('-') ? base : 'HEAD';
   const discards = wt.dirtyFiles?.length ?? 0;
   return {
     sync: `git -C ${dir} fetch origin && git -C ${dir} rebase origin/${target}`,
     remove: `git worktree remove ${discards > 0 ? '--force ' : ''}${dir}`,
+    removeLabel: removeLabel(wt),
     prune: 'git worktree prune --verbose',
     discards,
   };

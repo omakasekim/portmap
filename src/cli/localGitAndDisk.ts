@@ -10,6 +10,9 @@ const git = async (cwd: string, ...args: string[]) =>
   (await run('git', ['--no-optional-locks', '-C', cwd, ...args], { timeout: 8000, maxBuffer: 32 * 1024 * 1024 })).stdout;
 
 const STALE_HOURS = 24 * 30;
+// Ignored paths that a tool or the system writes again. Everything else that is ignored may exist only here.
+const WRITTEN_AGAIN_RE =
+  /(?:^|\/)(?:node_modules|target|\.next|\.turbo|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.venv|venv|\.gradle|\.DS_Store|Thumbs\.db|[^/]+\.pyc)\/?$/;
 
 /** The real worktrees of the repository around `dir`, or null when there is none. */
 export async function listWorktrees(dir: string): Promise<WorktreeEntry[] | null> {
@@ -26,10 +29,16 @@ export async function listWorktrees(dir: string): Promise<WorktreeEntry[] | null
       if (wt.status === 'bare' || !existsSync(wt.path)) return;
       try {
         // -z keeps names with spaces and non-ASCII letters unquoted; a rename is followed by its old name.
-        const parts = (await git(wt.path, 'status', '--porcelain=v1', '-z')).split('\0');
+        // The user's own status.showUntrackedFiles=no would hide new files, so the mode is given.
+        const parts = (await git(wt.path, 'status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignored')).split('\0');
         wt.dirtyFiles = [];
+        wt.ignoredFiles = [];
         for (let i = 0; i < parts.length; i++) {
           if (!parts[i]) continue;
+          if (parts[i].startsWith('!! ')) {
+            if (!WRITTEN_AGAIN_RE.test(parts[i].slice(3))) wt.ignoredFiles.push(parts[i].slice(3));
+            continue;
+          }
           wt.dirtyFiles.push(parts[i].slice(3));
           if (/^[RC]|^.[RC]/.test(parts[i])) i++;
         }
@@ -47,6 +56,13 @@ export async function listWorktrees(dir: string): Promise<WorktreeEntry[] | null
         wt.lastActiveHours = Math.max(0, Math.round((Date.now() / 1000 - seconds) / 360) / 10);
       } catch {
         /* no commit yet */
+      }
+      if (wt.status === 'detached' && !wt.isMain) {
+        try {
+          wt.looseCommits = Number((await git(wt.path, 'rev-list', '--count', 'HEAD', '--not', '--branches', '--tags', '--remotes')).trim());
+        } catch {
+          /* no commit yet */
+        }
       }
       if (wt.status === 'active') {
         if (wt.dirtyFiles?.length) wt.status = 'dirty';
@@ -76,6 +92,9 @@ const MAX_FILES = 400_000;
 
 async function folderBytes(dir: string, budget: { files: number }): Promise<number> {
   let bytes = 0;
+  // Hard links: Cargo links files twice inside target/, which are freed once all links are inside;
+  // files that pnpm shares with its store keep a link outside and free nothing.
+  const linked = new Map<string, { missing: number; size: number }>();
   const open = [dir];
   while (open.length > 0 && budget.files > 0) {
     const cur = open.pop()!;
@@ -91,14 +110,21 @@ async function folderBytes(dir: string, budget: { files: number }): Promise<numb
       else if (e.isFile() && budget.files-- > 0) {
         try {
           const st = await lstat(full);
-          // Space on disk; hard links (pnpm) are shared with other folders and free nothing.
-          if (st.nlink === 1) bytes += st.blocks !== undefined ? st.blocks * 512 : st.size;
+          const size = st.blocks !== undefined ? st.blocks * 512 : st.size;
+          if (st.nlink <= 1) bytes += size;
+          else {
+            const id = `${st.dev}:${st.ino}`;
+            const seen = linked.get(id) ?? { missing: st.nlink, size };
+            seen.missing--;
+            linked.set(id, seen);
+          }
         } catch {
           /* vanished */
         }
       }
     }
   }
+  for (const { missing, size } of linked.values()) if (missing <= 0) bytes += size;
   return bytes;
 }
 
